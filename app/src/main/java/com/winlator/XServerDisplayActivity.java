@@ -81,6 +81,7 @@ import com.winlator.xenvironment.components.ALSAServerComponent;
 import com.winlator.xenvironment.components.GuestProgramLauncherComponent;
 import com.winlator.xenvironment.components.NetworkInfoUpdateComponent;
 import com.winlator.xenvironment.components.PulseAudioComponent;
+import com.winlator.xenvironment.components.SteamWebHelperReaperComponent;
 import com.winlator.xenvironment.components.SysVSharedMemoryComponent;
 import com.winlator.xenvironment.components.VirGLRendererComponent;
 import com.winlator.xenvironment.components.VortekRendererComponent;
@@ -541,8 +542,16 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         }
 
         guestProgramLauncherComponent.setEnvVars(envVars);
-        guestProgramLauncherComponent.setTerminationCallback((status) -> exit());
+        final boolean detachedProtocolLaunch = shortcut != null && shortcut.path.contains("://");
+        guestProgramLauncherComponent.setTerminationCallback((status) -> {
+            // Protocol handlers such as steam:// only dispatch the real process and then
+            // terminate. The X session must outlive that short-lived launcher.
+            if (!detachedProtocolLaunch) exit();
+        });
+        boolean suppressSteamWebHelper = shouldSuppressSteamWebHelper();
+        SteamWebHelperReaperComponent.prepareSession(rootFS);
         environment.addComponent(guestProgramLauncherComponent);
+        environment.addComponent(new SteamWebHelperReaperComponent(suppressSteamWebHelper));
 
         if (isGenerateWineprefix()) {
             wineInfo = getIntent().getParcelableExtra("wine_info");
@@ -562,6 +571,23 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         audioDriver = null;
         audioDriverConfig = null;
         wincomponents = null;
+    }
+
+    private boolean shouldSuppressSteamWebHelper() {
+        Intent intent = getIntent();
+        if (shortcut == null && !intent.hasExtra("exec_path")) return false;
+
+        String path = shortcut != null ? shortcut.path : intent.getStringExtra("exec_path");
+        String args = shortcut != null ? shortcut.getExtra("execArgs") : "";
+        if (path == null) return false;
+
+        String normalizedPath = path.toLowerCase(java.util.Locale.ENGLISH);
+        String normalizedArgs = args.toLowerCase(java.util.Locale.ENGLISH);
+        boolean isSteamExecutable = FileUtils.getName(normalizedPath).equals("steam.exe");
+        boolean launchesGame = normalizedArgs.contains("-applaunch") ||
+                               normalizedPath.contains("steam://rungameid/") ||
+                               normalizedPath.contains("steam://run/");
+        return !isSteamExecutable || launchesGame;
     }
 
     private void setupUI() {
