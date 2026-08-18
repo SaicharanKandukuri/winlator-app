@@ -114,6 +114,9 @@ typedef struct JMethods {
     jmethodID getWindowWidth;
     jmethodID getWindowHeight;
     jmethodID getWindowHardwareBuffer;
+    jmethodID createWindowHardwareBuffer;
+    jmethodID destroyWindowHardwareBuffer;
+    jmethodID presentWindowHardwareBuffer;
     jmethodID updateWindowContent;
 } JMethods;
 

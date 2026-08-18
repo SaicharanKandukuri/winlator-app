@@ -19,6 +19,7 @@ typedef struct VkContext {
 
     bool hasExternalMemoryFd;
     bool hasExternalMemoryDMABuf;
+    bool managedSwapchain;
 
 #if ENABLE_VALIDATION_LAYER
     VkDebugReportCallbackEXT debugReportCallback;

@@ -1,6 +1,7 @@
 package com.winlator.xenvironment.components;
 
 import android.content.Context;
+import android.util.LongSparseArray;
 
 import androidx.annotation.Keep;
 
@@ -22,6 +23,9 @@ import com.winlator.xserver.Window;
 import com.winlator.xserver.XServer;
 
 import java.io.IOException;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
 
 public class VortekRendererComponent extends EnvironmentComponent implements ConnectionHandler, RequestHandler {
     private static final byte REQUEST_CODE_CREATE_CONTEXT = 1;
@@ -32,6 +36,8 @@ public class VortekRendererComponent extends EnvironmentComponent implements Con
     private final UnixSocketConfig socketConfig;
     private XConnectorEpoll connector;
     private final Options options;
+    private final LongSparseArray<GPUImage> managedWindowBuffers = new LongSparseArray<>();
+    private final Set<GPUImage> retiredWindowBuffers = Collections.newSetFromMap(new IdentityHashMap<>());
 
     static {
         System.loadLibrary("vortekrenderer");
@@ -44,6 +50,7 @@ public class VortekRendererComponent extends EnvironmentComponent implements Con
         public byte resourceMemoryType = 0;
         public String[] exposedDeviceExtensions = null;
         public String libvulkanPath = null;
+        public boolean managedSwapchain = false;
 
         public static Options fromKeyValueSet(Context context, KeyValueSet config) {
             if (config == null || config.isEmpty()) return new Options();
@@ -94,6 +101,7 @@ public class VortekRendererComponent extends EnvironmentComponent implements Con
             connector.destroy();
             connector = null;
         }
+        releaseManagedWindowBuffers();
     }
 
     @Keep
@@ -124,6 +132,105 @@ public class VortekRendererComponent extends EnvironmentComponent implements Con
         }
 
         return 0;
+    }
+
+    @Keep
+    private long createWindowHardwareBuffer(int windowId, boolean useHALPixelFormatBGRA8888) {
+        Window window = xServer.windowManager.getWindow(windowId);
+        if (window == null) return 0;
+
+        GPUImage image = new GPUImage(window.getContent(), false, useHALPixelFormatBGRA8888);
+        long hardwareBufferPtr = image.getHardwareBufferPtr();
+        if (hardwareBufferPtr == 0) {
+            queueDestroy(image);
+            return 0;
+        }
+
+        synchronized (managedWindowBuffers) {
+            managedWindowBuffers.put(hardwareBufferPtr, image);
+        }
+        return hardwareBufferPtr;
+    }
+
+    @Keep
+    private void destroyWindowHardwareBuffer(long hardwareBufferPtr) {
+        GPUImage image;
+        boolean displayed = false;
+        synchronized (managedWindowBuffers) {
+            image = managedWindowBuffers.get(hardwareBufferPtr);
+            if (image == null) return;
+            managedWindowBuffers.remove(hardwareBufferPtr);
+
+            Drawable drawable = image.getOwner();
+            if (drawable != null) {
+                synchronized (drawable.renderLock) {
+                    displayed = drawable.getTexture() == image;
+                }
+            }
+            if (displayed) retiredWindowBuffers.add(image);
+        }
+
+        if (!displayed) queueDestroy(image);
+    }
+
+    @Keep
+    private void presentWindowHardwareBuffer(int windowId, long hardwareBufferPtr, int acquireFenceFd) {
+        Texture previous;
+        boolean destroyPrevious = false;
+
+        synchronized (managedWindowBuffers) {
+            GPUImage image = managedWindowBuffers.get(hardwareBufferPtr);
+            Window window = xServer.windowManager.getWindow(windowId);
+            if (image == null || window == null) {
+                if (acquireFenceFd >= 0) GPUImage.closeAcquireFence(acquireFenceFd);
+                return;
+            }
+
+            Drawable drawable = window.getContent();
+            synchronized (drawable.renderLock) {
+                previous = drawable.getTexture();
+                image.setAcquireFenceFd(acquireFenceFd);
+                drawable.setTexture(image);
+                drawable.forceUpdate();
+            }
+
+            if (previous != null && previous != image) {
+                if (previous instanceof GPUImage) {
+                    GPUImage previousImage = (GPUImage)previous;
+                    destroyPrevious = retiredWindowBuffers.remove(previousImage) ||
+                                      managedWindowBuffers.indexOfValue(previousImage) < 0;
+                }
+                else destroyPrevious = true;
+            }
+        }
+
+        if (destroyPrevious) queueDestroy(previous);
+    }
+
+    private void releaseManagedWindowBuffers() {
+        synchronized (managedWindowBuffers) {
+            for (int i = 0; i < managedWindowBuffers.size(); i++) {
+                GPUImage image = managedWindowBuffers.valueAt(i);
+                if (!isDisplayed(image)) queueDestroy(image);
+            }
+            for (GPUImage image : retiredWindowBuffers) {
+                if (!isDisplayed(image)) queueDestroy(image);
+            }
+            managedWindowBuffers.clear();
+            retiredWindowBuffers.clear();
+        }
+    }
+
+    private void queueDestroy(Texture texture) {
+        xServer.getRenderer().xServerView.queueEvent(texture::destroy);
+    }
+
+    private boolean isDisplayed(GPUImage image) {
+        Drawable drawable = image.getOwner();
+        if (drawable == null) return false;
+        synchronized (drawable.renderLock) {
+            return drawable.getTexture() == image;
+        }
     }
 
     @Keep

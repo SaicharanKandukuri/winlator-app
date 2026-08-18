@@ -8,6 +8,7 @@ import com.winlator.core.KeyValueSet;
 public abstract class GraphicsDrivers {
     public static final String TURNIP = "turnip";
     public static final String VORTEK = "vortek";
+    public static final String UDROID_VENDOR = "udroid-vendor";
     public static final String ZINK = "zink";
     public static final String VIRGL = "virgl";
     public static final String GLADIO = "gladio";
@@ -18,6 +19,7 @@ public abstract class GraphicsDrivers {
         switch (identifier) {
             case TURNIP: return "Turnip";
             case VORTEK: return "Vortek";
+            case UDROID_VENDOR: return "uDroid Vendor (experimental)";
             case ZINK: return "Zink";
             case VIRGL: return "VirGL";
             case GLADIO: return "Gladio";
@@ -26,7 +28,11 @@ public abstract class GraphicsDrivers {
     }
 
     public static boolean isVulkanDriver(String identifier) {
-        return identifier != null && (identifier.equals(TURNIP) || identifier.equals(VORTEK));
+        return identifier != null && (identifier.equals(TURNIP) || isVortekBased(identifier));
+    }
+
+    public static boolean isVortekBased(String identifier) {
+        return identifier != null && (identifier.equals(VORTEK) || identifier.equals(UDROID_VENDOR));
     }
 
     public static boolean isOpenGLDriver(String identifier) {
@@ -35,7 +41,7 @@ public abstract class GraphicsDrivers {
 
     public static String[] getItems(String apiName) {
         if (apiName.equalsIgnoreCase("VULKAN")) {
-            return new String[]{getName(TURNIP), getName(VORTEK)};
+            return new String[]{getName(TURNIP), getName(VORTEK), getName(UDROID_VENDOR)};
         }
         else if (apiName.equalsIgnoreCase("OPENGL")) {
             return new String[]{getName(ZINK), getName(VIRGL), getName(GLADIO)};

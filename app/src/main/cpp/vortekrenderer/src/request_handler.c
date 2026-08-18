@@ -2020,7 +2020,7 @@ void vt_handle_vkCreateSwapchainKHR(VkContext* context) {
 
     XWindowSwapchain* swapchain = NULL;
     if (createInfo.imageExtent.width == windowSize.width && createInfo.imageExtent.height == windowSize.height) {
-        swapchain = XWindowSwapchain_create(device, context->graphicsQueueIndex, &createInfo, &context->jmethods, windowId);
+        swapchain = XWindowSwapchain_create(device, context->graphicsQueueIndex, &createInfo, &context->jmethods, windowId, context->managedSwapchain);
         if (!swapchain) result = VK_ERROR_INITIALIZATION_FAILED;
     }
     else result = VK_ERROR_SURFACE_LOST_KHR;
@@ -2087,9 +2087,26 @@ void vt_handle_vkQueuePresentKHR(VkContext* context) {
     VkPresentInfoKHR presentInfo = {0};
     vt_unserialize_VkPresentInfoKHR(&presentInfo, context->inputBuffer, &context->memoryPool);
 
-    for (int i = 0; i < presentInfo.swapchainCount; i++) {
-        XWindowSwapchain_presentImage((XWindowSwapchain*)presentInfo.pSwapchains[i]);
+    int acquireFenceFd = -1;
+    if (presentInfo.swapchainCount > 0) {
+        acquireFenceFd = XWindowSwapchain_preparePresent((XWindowSwapchain*)presentInfo.pSwapchains[0],
+                                                         presentInfo.waitSemaphoreCount,
+                                                         presentInfo.pWaitSemaphores);
     }
+
+    for (int i = 0; i < presentInfo.swapchainCount; i++) {
+        VkResult result = VK_SUCCESS;
+        if (acquireFenceFd < -1) result = VK_ERROR_DEVICE_LOST;
+        else {
+            int imageFenceFd = acquireFenceFd;
+            if (acquireFenceFd >= 0 && i + 1 < presentInfo.swapchainCount) imageFenceFd = dup(acquireFenceFd);
+            result = XWindowSwapchain_presentImage((XWindowSwapchain*)presentInfo.pSwapchains[i],
+                                                   presentInfo.pImageIndices[i], imageFenceFd);
+        }
+        if (presentInfo.pResults) presentInfo.pResults[i] = result;
+    }
+
+    if (acquireFenceFd >= 0 && presentInfo.swapchainCount == 0) close(acquireFenceFd);
 }
 
 void vt_handle_vkGetPhysicalDeviceFeatures2(VkContext* context) {

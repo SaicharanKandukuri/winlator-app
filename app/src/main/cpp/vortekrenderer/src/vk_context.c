@@ -14,6 +14,9 @@ static void loadJMethods(JMethods* jmethods) {
     jmethods->getWindowWidth = (*env)->GetMethodID(env, cls, "getWindowWidth", "(I)I");
     jmethods->getWindowHeight = (*env)->GetMethodID(env, cls, "getWindowHeight", "(I)I");
     jmethods->getWindowHardwareBuffer = (*env)->GetMethodID(env, cls, "getWindowHardwareBuffer", "(IZ)J");
+    jmethods->createWindowHardwareBuffer = (*env)->GetMethodID(env, cls, "createWindowHardwareBuffer", "(IZ)J");
+    jmethods->destroyWindowHardwareBuffer = (*env)->GetMethodID(env, cls, "destroyWindowHardwareBuffer", "(J)V");
+    jmethods->presentWindowHardwareBuffer = (*env)->GetMethodID(env, cls, "presentWindowHardwareBuffer", "(IJI)V");
     jmethods->updateWindowContent = (*env)->GetMethodID(env, cls, "updateWindowContent", "(I)V");
 }
 
@@ -112,6 +115,7 @@ VkContext* createVkContext(JNIEnv* env, jobject obj, int clientFd, jobject optio
     context->maxDeviceMemory = getJFieldByName(env, options, "maxDeviceMemory", "S").s;
     context->imageCacheSize = getJFieldByName(env, options, "imageCacheSize", "S").s;
     context->resourceMemoryType = getJFieldByName(env, options, "resourceMemoryType", "B").b;
+    context->managedSwapchain = getJFieldByName(env, options, "managedSwapchain", "Z").z;
     context->exposedDeviceExtensions = jstringArrayToCharArray(env, exposedDeviceExtensions);
 
     pthread_mutex_init(&context->extraDataRequestsMutex, NULL);
