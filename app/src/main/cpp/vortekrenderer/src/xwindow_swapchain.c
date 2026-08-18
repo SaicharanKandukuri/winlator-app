@@ -27,7 +27,6 @@ static VkResult createImageMemory(VkDevice device, VkImage image, AHardwareBuffe
     ahbProperties.sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID;
     VkResult result = vulkanWrapper.vkGetAndroidHardwareBufferPropertiesANDROID(device, hardwareBuffer, &ahbProperties);
     if (result != VK_SUCCESS) return result;
-
     VkImportAndroidHardwareBufferInfoANDROID memoryImportInfo = {0};
     memoryImportInfo.sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID;
     memoryImportInfo.buffer = hardwareBuffer;
@@ -47,14 +46,11 @@ static VkResult createImageMemory(VkDevice device, VkImage image, AHardwareBuffe
     VkDeviceMemory memory;
     result = vulkanWrapper.vkAllocateMemory(device, &memoryInfo, NULL, &memory);
     if (result != VK_SUCCESS) return result;
+    *pMemory = memory;
 
     result = vulkanWrapper.vkBindImageMemory(device, image, memory, 0);
-    if (result != VK_SUCCESS) {
-        vulkanWrapper.vkFreeMemory(device, memory, NULL);
-        return result;
-    }
+    if (result != VK_SUCCESS) return result;
 
-    *pMemory = memory;
     return VK_SUCCESS;
 }
 
@@ -68,13 +64,8 @@ static VkResult createImage(VkDevice device, XWindowSwapchain* swapchain, XWindo
     AHardwareBuffer_Desc ahbDesc = {0};
     AHardwareBuffer_describe(hardwareBuffer, &ahbDesc);
 
-    VkExternalFormatANDROID externalFormatAndroid = {0};
-    externalFormatAndroid.sType = VK_STRUCTURE_TYPE_EXTERNAL_FORMAT_ANDROID;
-    externalFormatAndroid.externalFormat = 0;
-
     VkExternalMemoryImageCreateInfo externalMemoryImageInfo = {0};
     externalMemoryImageInfo.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
-    externalMemoryImageInfo.pNext = &externalFormatAndroid;
     externalMemoryImageInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
 
     VkImageCreateInfo imageInfo = {0};
@@ -95,7 +86,7 @@ static VkResult createImage(VkDevice device, XWindowSwapchain* swapchain, XWindo
     imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
     VkImage image;
-    VkDeviceMemory memory;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
     VkResult result;
 
     result = vulkanWrapper.vkCreateImage(device, &imageInfo, NULL, &image);
@@ -104,6 +95,7 @@ static VkResult createImage(VkDevice device, XWindowSwapchain* swapchain, XWindo
     result = createImageMemory(device, image, hardwareBuffer, &memory);
     if (result != VK_SUCCESS) {
         vulkanWrapper.vkDestroyImage(device, image, NULL);
+        if (memory) vulkanWrapper.vkFreeMemory(device, memory, NULL);
         goto error;
     }
 
@@ -121,9 +113,11 @@ int getSurfaceMinImageCount() {
     return 1;
 }
 
-VkSurfaceFormatKHR* getSurfaceFormats(uint32_t* formatCount) {
-    static const VkFormat supportedFormats[] = {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB};
-    int supportedFormatCount = ARRAY_SIZE(supportedFormats);
+VkSurfaceFormatKHR* getSurfaceFormats(uint32_t* formatCount, bool managedBuffers) {
+    static const VkFormat defaultFormats[] = {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB};
+    static const VkFormat managedFormats[] = {VK_FORMAT_R8G8B8A8_UNORM};
+    const VkFormat* supportedFormats = managedBuffers ? managedFormats : defaultFormats;
+    int supportedFormatCount = managedBuffers ? ARRAY_SIZE(managedFormats) : ARRAY_SIZE(defaultFormats);
     VkSurfaceFormatKHR* surfaceFormats = calloc(supportedFormatCount, sizeof(VkSurfaceFormatKHR));
 
     if (formatCount) *formatCount = supportedFormatCount;
@@ -153,7 +147,6 @@ XWindowSwapchain* XWindowSwapchain_create(VkDevice device, uint32_t graphicsQueu
     memcpy(&swapchain->imageExtent, &swapchainInfo->imageExtent, sizeof(VkExtent2D));
     swapchain->jmethods = jmethods;
     swapchain->managedBuffers = managedBuffers;
-
     VkResult result;
     for (int i = 0; i < swapchain->imageCount; i++) {
         result = createImage(device, swapchain, &swapchain->images[i]);

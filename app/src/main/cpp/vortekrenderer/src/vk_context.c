@@ -116,9 +116,11 @@ VkContext* createVkContext(JNIEnv* env, jobject obj, int clientFd, jobject optio
     context->imageCacheSize = getJFieldByName(env, options, "imageCacheSize", "S").s;
     context->resourceMemoryType = getJFieldByName(env, options, "resourceMemoryType", "B").b;
     context->managedSwapchain = getJFieldByName(env, options, "managedSwapchain", "Z").z;
+    context->forceRobustBufferAccess = getJFieldByName(env, options, "forceRobustBufferAccess", "Z").z;
     context->exposedDeviceExtensions = jstringArrayToCharArray(env, exposedDeviceExtensions);
 
     pthread_mutex_init(&context->extraDataRequestsMutex, NULL);
+    pthread_mutex_init(&context->resourceMemoriesMutex, NULL);
 
     context->memoryPool.data = calloc(MEMORY_POOL_MAX_SIZE, 1);
     context->threadPool = ThreadPool_init(THREAD_POOL_NUM_THREADS);
@@ -170,6 +172,9 @@ void destroyVkContext(JNIEnv* env, VkContext* context) {
 
     ArrayList_free(&context->extraDataRequests, true);
     pthread_mutex_destroy(&context->extraDataRequestsMutex);
+
+    ArrayList_free(&context->resourceMemories, false);
+    pthread_mutex_destroy(&context->resourceMemoriesMutex);
 
     MEMFREE(context->memoryPool.data);
     MEMFREE(context->engineName);

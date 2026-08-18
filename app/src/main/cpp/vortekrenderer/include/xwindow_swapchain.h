@@ -28,7 +28,7 @@ typedef struct XWindowSwapchain {
 
 extern void getWindowExtent(JMethods* jmethods, int windowId, VkExtent2D* extent);
 extern int getSurfaceMinImageCount();
-extern VkSurfaceFormatKHR* getSurfaceFormats(uint32_t* formatCount);
+extern VkSurfaceFormatKHR* getSurfaceFormats(uint32_t* formatCount, bool managedBuffers);
 
 extern XWindowSwapchain* XWindowSwapchain_create(VkDevice device, uint32_t graphicsQueueIndex, VkSwapchainCreateInfoKHR* swapchainInfo, JMethods* jmethods, int windowId, bool managedBuffers);
 extern void XWindowSwapchain_destroy(VkDevice device, XWindowSwapchain* swapchain);

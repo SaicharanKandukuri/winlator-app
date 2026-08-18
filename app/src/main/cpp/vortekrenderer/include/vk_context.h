@@ -19,7 +19,15 @@ typedef struct VkContext {
 
     bool hasExternalMemoryFd;
     bool hasExternalMemoryDMABuf;
+    bool hasExternalMemoryHost;
+    VkDeviceSize externalMemoryHostAlignment;
     bool managedSwapchain;
+    bool forceRobustBufferAccess;
+    bool emulateTextureCompressionBC;
+    bool emulateShaderClipDistance;
+    bool emulateShaderCullDistance;
+    bool emulateVertexPipelineStoresAndAtomics;
+    bool loggedDxvkFeatureEmulation;
 
 #if ENABLE_VALIDATION_LAYER
     VkDebugReportCallbackEXT debugReportCallback;
@@ -42,6 +50,9 @@ typedef struct VkContext {
 
     ArrayList extraDataRequests;
     pthread_mutex_t extraDataRequestsMutex;
+
+    ArrayList resourceMemories;
+    pthread_mutex_t resourceMemoriesMutex;
 
     JMethods jmethods;
     char* engineName;

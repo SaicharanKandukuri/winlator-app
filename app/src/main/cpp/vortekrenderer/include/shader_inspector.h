@@ -11,6 +11,8 @@ typedef struct ShaderModule {
 
 typedef struct ShaderInspector {
     bool checkClipDistance;       /* workaround for vertex explosion on Mali devices */
+    bool checkCullDistance;
+    bool markStorageBuffersNonWritable; /* allow read-only SSBOs without vertex stores */
     bool convertFormatScaled;     /* workaround for t-pose issue on D3D9 games */
     bool removeImageBoundCheck;   /* workaround for black screen on Mali devices */
     bool removePointSizeExport;   /* workaround for graphical glitches on DXVK > 2.3.1 */

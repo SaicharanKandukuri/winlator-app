@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=uDroid D3D11/DXVK smoke
+Exec=wine C:/users/xuser/Desktop/udroid-d3d11-smoke.exe
+Type=Application
+StartupWMClass=uDroidD3D11Smoke

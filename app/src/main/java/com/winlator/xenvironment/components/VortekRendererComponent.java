@@ -51,6 +51,7 @@ public class VortekRendererComponent extends EnvironmentComponent implements Con
         public String[] exposedDeviceExtensions = null;
         public String libvulkanPath = null;
         public boolean managedSwapchain = false;
+        public boolean forceRobustBufferAccess = true;
 
         public static Options fromKeyValueSet(Context context, KeyValueSet config) {
             if (config == null || config.isEmpty()) return new Options();
@@ -70,6 +71,7 @@ public class VortekRendererComponent extends EnvironmentComponent implements Con
             options.maxDeviceMemory = (short)config.getInt("maxDeviceMemory");
             options.imageCacheSize = (short)config.getInt("imageCacheSize", VortekRendererComponent.IMAGE_CACHE_SIZE);
             options.resourceMemoryType = (byte)config.getInt("resourceMemoryType");
+            options.forceRobustBufferAccess = config.getBoolean("forceRobustBufferAccess", true);
 
             String adrenotoolsDriver = config.get("adrenotoolsDriver");
             options.libvulkanPath = GeneralComponents.getDefinitivePath(GeneralComponents.Type.ADRENOTOOLS_DRIVER, context, adrenotoolsDriver);

@@ -16,25 +16,32 @@ typedef struct PipelineCreateRequest {
 static void pipelineCreateThread(void* param) {
     PipelineCreateRequest* pipelineCreateRequest = param;
     VkPipeline pipelines[pipelineCreateRequest->pipelineCount];
+    memset(pipelines, 0, sizeof(pipelines));
     VkResult result = VK_SUCCESS;
 
     if (pipelineCreateRequest->type == PIPELINE_TYPE_GRAPHICS) {
         VkGraphicsPipelineCreateInfo* createInfos = pipelineCreateRequest->pipelineInfos;
 
         for (int i = 0; i < pipelineCreateRequest->pipelineCount; i++) {
-            ShaderInspector_inspectShaderStages(pipelineCreateRequest->shaderInspector, pipelineCreateRequest->device, (VkPipelineShaderStageCreateInfo*)createInfos[i].pStages, createInfos[i].stageCount, createInfos[i].pVertexInputState);
+            result = ShaderInspector_inspectShaderStages(pipelineCreateRequest->shaderInspector, pipelineCreateRequest->device, (VkPipelineShaderStageCreateInfo*)createInfos[i].pStages, createInfos[i].stageCount, createInfos[i].pVertexInputState);
+            if (result != VK_SUCCESS) break;
         }
 
-        result = vulkanWrapper.vkCreateGraphicsPipelines(pipelineCreateRequest->device, pipelineCreateRequest->pipelineCache, pipelineCreateRequest->pipelineCount, createInfos, NULL, pipelines);
+        if (result == VK_SUCCESS) {
+            result = vulkanWrapper.vkCreateGraphicsPipelines(pipelineCreateRequest->device, pipelineCreateRequest->pipelineCache, pipelineCreateRequest->pipelineCount, createInfos, NULL, pipelines);
+        }
     }
     else if (pipelineCreateRequest->type == PIPELINE_TYPE_COMPUTE) {
         VkComputePipelineCreateInfo* createInfos = pipelineCreateRequest->pipelineInfos;
 
         for (int i = 0; i < pipelineCreateRequest->pipelineCount; i++) {
-            ShaderInspector_inspectShaderStages(pipelineCreateRequest->shaderInspector, pipelineCreateRequest->device, (VkPipelineShaderStageCreateInfo*)&createInfos[i].stage, 1, NULL);
+            result = ShaderInspector_inspectShaderStages(pipelineCreateRequest->shaderInspector, pipelineCreateRequest->device, (VkPipelineShaderStageCreateInfo*)&createInfos[i].stage, 1, NULL);
+            if (result != VK_SUCCESS) break;
         }
 
-        result = vulkanWrapper.vkCreateComputePipelines(pipelineCreateRequest->device, pipelineCreateRequest->pipelineCache, pipelineCreateRequest->pipelineCount, createInfos, NULL, pipelines);
+        if (result == VK_SUCCESS) {
+            result = vulkanWrapper.vkCreateComputePipelines(pipelineCreateRequest->device, pipelineCreateRequest->pipelineCache, pipelineCreateRequest->pipelineCount, createInfos, NULL, pipelines);
+        }
     }
 
     vt_free(&pipelineCreateRequest->memoryPool);

@@ -411,11 +411,296 @@ static void removePointSizeExport(ShaderModule* module, int decorOffset, IntArra
     IntArray_add(removeInsts, decorOffset);
 }
 
+static bool isPointerDerivedFromStorageBuffer(ShaderModule* module, uint32_t variableId, bool* derived) {
+    uint32_t bound = module->code[MAX_ID_BOUND_OFFSET];
+    if (variableId >= bound) return false;
+    derived[variableId] = true;
+
+    bool changed;
+    do {
+        changed = false;
+        for (int i = CODE_START, size = module->codeSize / sizeof(uint32_t); i < size;) {
+            SpvOp opcode = SPV_INST_OPCODE(module->code[i]);
+            uint32_t instLength = SPV_INST_LENGTH(module->code[i]);
+            uint32_t resultId = 0;
+            bool sourceDerived = false;
+
+            switch (opcode) {
+                case SpvOpAccessChain:
+                case SpvOpInBoundsAccessChain:
+                case SpvOpPtrAccessChain:
+                case SpvOpInBoundsPtrAccessChain:
+                case SpvOpCopyObject:
+                case SpvOpBitcast:
+                    if (instLength > 3) {
+                        resultId = module->code[i+2];
+                        sourceDerived = module->code[i+3] < bound && derived[module->code[i+3]];
+                    }
+                    break;
+                case SpvOpPhi:
+                    if (instLength > 3) {
+                        resultId = module->code[i+2];
+                        for (uint32_t j = 3; j + 1 < instLength && !sourceDerived; j += 2) {
+                            sourceDerived = module->code[i+j] < bound && derived[module->code[i+j]];
+                        }
+                    }
+                    break;
+                case SpvOpSelect:
+                    if (instLength > 5) {
+                        resultId = module->code[i+2];
+                        sourceDerived = (module->code[i+4] < bound && derived[module->code[i+4]]) ||
+                                        (module->code[i+5] < bound && derived[module->code[i+5]]);
+                    }
+                    break;
+                default:
+                    break;
+            }
+
+            if (sourceDerived && resultId < bound && !derived[resultId]) {
+                derived[resultId] = true;
+                changed = true;
+            }
+            i += instLength;
+        }
+    }
+    while (changed);
+
+    return true;
+}
+
+static bool storageBufferIsWritten(ShaderModule* module, uint32_t variableId) {
+    uint32_t bound = module->code[MAX_ID_BOUND_OFFSET];
+    bool* derived = calloc(bound, sizeof(bool));
+    if (!derived || !isPointerDerivedFromStorageBuffer(module, variableId, derived)) {
+        MEMFREE(derived);
+        return true;
+    }
+
+    bool written = false;
+    for (int i = CODE_START, size = module->codeSize / sizeof(uint32_t); i < size && !written;) {
+        SpvOp opcode = SPV_INST_OPCODE(module->code[i]);
+        uint32_t instLength = SPV_INST_LENGTH(module->code[i]);
+        uint32_t pointerId = UINT32_MAX;
+
+        switch (opcode) {
+            case SpvOpStore:
+            case SpvOpCopyMemory:
+            case SpvOpCopyMemorySized:
+            case SpvOpAtomicStore:
+            case SpvOpAtomicFlagClear:
+                if (instLength > 1) pointerId = module->code[i+1];
+                break;
+            case SpvOpAtomicExchange:
+            case SpvOpAtomicCompareExchange:
+            case SpvOpAtomicCompareExchangeWeak:
+            case SpvOpAtomicIIncrement:
+            case SpvOpAtomicIDecrement:
+            case SpvOpAtomicIAdd:
+            case SpvOpAtomicISub:
+            case SpvOpAtomicSMin:
+            case SpvOpAtomicUMin:
+            case SpvOpAtomicSMax:
+            case SpvOpAtomicUMax:
+            case SpvOpAtomicAnd:
+            case SpvOpAtomicOr:
+            case SpvOpAtomicXor:
+            case SpvOpAtomicFlagTestAndSet:
+                if (instLength > 3) pointerId = module->code[i+3];
+                break;
+            default:
+                break;
+        }
+
+        written = pointerId < bound && derived[pointerId];
+        i += instLength;
+    }
+
+    MEMFREE(derived);
+    return written;
+}
+
+static void markReadOnlyStorageBuffersNonWritable(ShaderModule* module) {
+    IntArray decorations = {0};
+    int firstTypeOffset = -1;
+
+    for (int i = CODE_START, size = module->codeSize / sizeof(uint32_t); i < size;) {
+        SpvOp opcode = SPV_INST_OPCODE(module->code[i]);
+        uint32_t instLength = SPV_INST_LENGTH(module->code[i]);
+        if (firstTypeOffset == -1 && IS_SPV_OP_TYPE(opcode)) firstTypeOffset = i;
+
+        if (opcode == SpvOpVariable && instLength > 3 &&
+            module->code[i+3] == SpvStorageClassStorageBuffer) {
+            uint32_t variableId = module->code[i+2];
+            int decoration = fetchSpvInstIndex(module->code, module->codeSize, CODE_START,
+                                               SpvOpDecorate, 1, variableId, true);
+            bool alreadyNonWritable = false;
+            while (decoration != -1) {
+                if (module->code[decoration+2] == SpvDecorationNonWritable) {
+                    alreadyNonWritable = true;
+                    break;
+                }
+                decoration = fetchSpvInstIndex(module->code, module->codeSize,
+                                               decoration + SPV_INST_LENGTH(module->code[decoration]),
+                                               SpvOpDecorate, 1, variableId, true);
+            }
+
+            if (!alreadyNonWritable && !storageBufferIsWritten(module, variableId)) {
+                ADD_SPV_INST(&decorations, 3, SpvOpDecorate, variableId, SpvDecorationNonWritable);
+            }
+        }
+        i += instLength;
+    }
+
+    if (decorations.size > 0 && firstTypeOffset != -1) {
+        mergeShaderCode(module, &decorations, firstTypeOffset);
+    }
+    else IntArray_clear(&decorations);
+}
+
+static int getStructMemberBuiltIn(ShaderModule* module, uint32_t structId, uint32_t member) {
+    for (int i = CODE_START, size = module->codeSize / sizeof(uint32_t); i < size;) {
+        SpvOp opcode = SPV_INST_OPCODE(module->code[i]);
+        uint32_t instLength = SPV_INST_LENGTH(module->code[i]);
+        if (opcode == SpvOpFunction) break;
+
+        if (opcode == SpvOpMemberDecorate && instLength > 4 &&
+            module->code[i+1] == structId && module->code[i+2] == member &&
+            module->code[i+3] == SpvDecorationBuiltIn) {
+            return module->code[i+4];
+        }
+        i += instLength;
+    }
+    return -1;
+}
+
+static bool getUintConstant(ShaderModule* module, uint32_t id, uint32_t* value) {
+    int index = fetchSpvInstIndex(module->code, module->codeSize, CODE_START,
+                                  SpvOpConstant, 2, id, true);
+    if (index == -1 || SPV_INST_LENGTH(module->code[index]) != 4) return false;
+    *value = module->code[index+3];
+    return true;
+}
+
+static bool structSuffixIsUnused(ShaderModule* module, uint32_t structId, uint32_t suffixStart) {
+    uint32_t pointerTypeId = UINT32_MAX;
+    for (int i = CODE_START, size = module->codeSize / sizeof(uint32_t); i < size;) {
+        SpvOp opcode = SPV_INST_OPCODE(module->code[i]);
+        uint32_t instLength = SPV_INST_LENGTH(module->code[i]);
+        if (opcode == SpvOpTypePointer && instLength > 3 &&
+            module->code[i+2] == SpvStorageClassOutput && module->code[i+3] == structId) {
+            pointerTypeId = module->code[i+1];
+            break;
+        }
+        i += instLength;
+    }
+    if (pointerTypeId == UINT32_MAX) return false;
+
+    uint32_t bound = module->code[MAX_ID_BOUND_OFFSET];
+    bool* structVariables = calloc(bound, sizeof(bool));
+    if (!structVariables) return false;
+
+    for (int i = CODE_START, size = module->codeSize / sizeof(uint32_t); i < size;) {
+        SpvOp opcode = SPV_INST_OPCODE(module->code[i]);
+        uint32_t instLength = SPV_INST_LENGTH(module->code[i]);
+        if (opcode == SpvOpVariable && instLength > 3 && module->code[i+1] == pointerTypeId &&
+            module->code[i+3] == SpvStorageClassOutput && module->code[i+2] < bound) {
+            structVariables[module->code[i+2]] = true;
+        }
+        i += instLength;
+    }
+
+    bool unused = true;
+    for (int i = CODE_START, size = module->codeSize / sizeof(uint32_t); i < size && unused;) {
+        SpvOp opcode = SPV_INST_OPCODE(module->code[i]);
+        uint32_t instLength = SPV_INST_LENGTH(module->code[i]);
+        uint32_t directPointer = UINT32_MAX;
+
+        if ((opcode == SpvOpAccessChain || opcode == SpvOpInBoundsAccessChain) &&
+            instLength > 4 && module->code[i+3] < bound && structVariables[module->code[i+3]]) {
+            uint32_t member;
+            unused = getUintConstant(module, module->code[i+4], &member) && member < suffixStart;
+        }
+        else if (opcode == SpvOpLoad && instLength > 3) directPointer = module->code[i+3];
+        else if ((opcode == SpvOpStore || opcode == SpvOpCopyMemory || opcode == SpvOpCopyMemorySized) &&
+                 instLength > 1) directPointer = module->code[i+1];
+
+        if (directPointer < bound && structVariables[directPointer]) unused = false;
+        i += instLength;
+    }
+
+    MEMFREE(structVariables);
+    return unused;
+}
+
+static void stripUnusedUnsupportedClipCullMembers(ShaderInspector* shaderInspector, ShaderModule* module) {
+    if (!shaderInspector->checkClipDistance && !shaderInspector->checkCullDistance) return;
+
+    for (int typeIndex = CODE_START, size = module->codeSize / sizeof(uint32_t); typeIndex < size;) {
+        SpvOp opcode = SPV_INST_OPCODE(module->code[typeIndex]);
+        uint32_t instLength = SPV_INST_LENGTH(module->code[typeIndex]);
+        if (opcode == SpvOpFunction) break;
+
+        if (opcode != SpvOpTypeStruct || instLength <= 2) {
+            typeIndex += instLength;
+            continue;
+        }
+
+        uint32_t structId = module->code[typeIndex+1];
+        uint32_t memberCount = instLength - 2;
+        uint32_t suffixStart = memberCount;
+        while (suffixStart > 0) {
+            int builtIn = getStructMemberBuiltIn(module, structId, suffixStart - 1);
+            bool unsupported = (shaderInspector->checkClipDistance && builtIn == SpvBuiltInClipDistance) ||
+                               (shaderInspector->checkCullDistance && builtIn == SpvBuiltInCullDistance);
+            if (!unsupported) break;
+            suffixStart--;
+        }
+
+        if (suffixStart == memberCount || !structSuffixIsUnused(module, structId, suffixStart)) {
+            typeIndex += instLength;
+            continue;
+        }
+
+        uint32_t removeCount = memberCount - suffixStart;
+        size_t newCodeSize;
+        uint32_t* newCode = memdel(module->code, module->codeSize,
+                                   (typeIndex + 2 + suffixStart) * sizeof(uint32_t),
+                                   removeCount * sizeof(uint32_t), &newCodeSize);
+        if (!newCode) return;
+        MEMFREE(module->code);
+        module->code = newCode;
+        module->codeSize = newCodeSize;
+        module->code[typeIndex] = PACK_SPV_INST(SpvOpTypeStruct, instLength - removeCount);
+
+        IntArray removeInsts = {0};
+        for (int i = CODE_START, newSize = module->codeSize / sizeof(uint32_t); i < newSize;) {
+            SpvOp headerOpcode = SPV_INST_OPCODE(module->code[i]);
+            uint32_t headerLength = SPV_INST_LENGTH(module->code[i]);
+            if (headerOpcode == SpvOpFunction) break;
+            if ((headerOpcode == SpvOpMemberName || headerOpcode == SpvOpMemberDecorate) &&
+                headerLength > 2 && module->code[i+1] == structId &&
+                module->code[i+2] >= suffixStart) {
+                IntArray_add(&removeInsts, i);
+            }
+            i += headerLength;
+        }
+        removeSpvInstIndices(module, &removeInsts);
+        println("vortek-shader: stripped %u unused unsupported clip/cull members from struct id=%u",
+                removeCount, structId);
+        return;
+    }
+}
+
 static void inspectVertexShaderCode(ShaderInspector* shaderInspector, ShaderModule* module, VertexAnnotation* vertexAnnotations, int vertexAnnotationCount) {
     uint32_t instLength;
     SpvOp opcode = SpvOpNop;
     ArrayList mergeCodes = {0};
     IntArray removeInsts = {0};
+
+    if (shaderInspector->markStorageBuffersNonWritable) {
+        markReadOnlyStorageBuffersNonWritable(module);
+    }
+    stripUnusedUnsupportedClipCullMembers(shaderInspector, module);
 
     for (int i = CODE_START, size = module->codeSize / sizeof(uint32_t); i < size && opcode != SpvOpFunction && !IS_SPV_OP_TYPE(opcode);) {
         opcode = SPV_INST_OPCODE(module->code[i]);
@@ -588,6 +873,8 @@ static SpvExecutionModel getSpvExecutionModel(const uint32_t* code, uint32_t siz
 ShaderInspector* ShaderInspector_create(VkContext* context, VkPhysicalDevice physicalDevice, VkPhysicalDeviceFeatures* supportedFeatures) {
     ShaderInspector* shaderInspector = calloc(1, sizeof(ShaderInspector));
     shaderInspector->checkClipDistance = supportedFeatures->shaderClipDistance == VK_FALSE;
+    shaderInspector->checkCullDistance = supportedFeatures->shaderCullDistance == VK_FALSE;
+    shaderInspector->markStorageBuffersNonWritable = supportedFeatures->vertexPipelineStoresAndAtomics == VK_FALSE;
 
     bool isMaliDevice = context->driverID == VK_DRIVER_ID_ARM_PROPRIETARY;
     bool isDXVKEngine = context->engineName ? strcmp(context->engineName, "DXVK") == 0 : false;
