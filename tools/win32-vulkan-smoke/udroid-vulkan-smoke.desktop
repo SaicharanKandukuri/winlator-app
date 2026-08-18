@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=uDroid Vulkan smoke
+Exec=wine C:/users/xuser/Desktop/udroid-vulkan-smoke.exe
+Type=Application
+StartupWMClass=uDroidVulkanSmoke

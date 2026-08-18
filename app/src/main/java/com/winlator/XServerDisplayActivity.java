@@ -81,6 +81,7 @@ import com.winlator.xenvironment.components.ALSAServerComponent;
 import com.winlator.xenvironment.components.GuestProgramLauncherComponent;
 import com.winlator.xenvironment.components.NetworkInfoUpdateComponent;
 import com.winlator.xenvironment.components.PulseAudioComponent;
+import com.winlator.xenvironment.components.SteamWebHelperReaperComponent;
 import com.winlator.xenvironment.components.SysVSharedMemoryComponent;
 import com.winlator.xenvironment.components.VirGLRendererComponent;
 import com.winlator.xenvironment.components.VortekRendererComponent;
@@ -530,8 +531,9 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             environment.addComponent(pulseAudioComponent);
         }
 
-        if (graphicsDriver[0].equals(GraphicsDrivers.VORTEK)) {
+        if (GraphicsDrivers.isVortekBased(graphicsDriver[0])) {
             VortekRendererComponent.Options options = VortekRendererComponent.Options.fromKeyValueSet(this, graphicsDriverConfig[0]);
+            options.managedSwapchain = graphicsDriver[0].equals(GraphicsDrivers.UDROID_VENDOR);
             VortekRendererComponent vortekRendererComponent = new VortekRendererComponent(xServer, UnixSocketConfig.create(rootPath, UnixSocketConfig.VORTEK_SERVER_PATH), options);
             environment.addComponent(vortekRendererComponent);
         }
@@ -540,8 +542,16 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         }
 
         guestProgramLauncherComponent.setEnvVars(envVars);
-        guestProgramLauncherComponent.setTerminationCallback((status) -> exit());
+        final boolean detachedProtocolLaunch = shortcut != null && shortcut.path.contains("://");
+        guestProgramLauncherComponent.setTerminationCallback((status) -> {
+            // Protocol handlers such as steam:// only dispatch the real process and then
+            // terminate. The X session must outlive that short-lived launcher.
+            if (!detachedProtocolLaunch) exit();
+        });
+        boolean suppressSteamWebHelper = shouldSuppressSteamWebHelper();
+        SteamWebHelperReaperComponent.prepareSession(rootFS);
         environment.addComponent(guestProgramLauncherComponent);
+        environment.addComponent(new SteamWebHelperReaperComponent(suppressSteamWebHelper));
 
         if (isGenerateWineprefix()) {
             wineInfo = getIntent().getParcelableExtra("wine_info");
@@ -561,6 +571,23 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
         audioDriver = null;
         audioDriverConfig = null;
         wincomponents = null;
+    }
+
+    private boolean shouldSuppressSteamWebHelper() {
+        Intent intent = getIntent();
+        if (shortcut == null && !intent.hasExtra("exec_path")) return false;
+
+        String path = shortcut != null ? shortcut.path : intent.getStringExtra("exec_path");
+        String args = shortcut != null ? shortcut.getExtra("execArgs") : "";
+        if (path == null) return false;
+
+        String normalizedPath = path.toLowerCase(java.util.Locale.ENGLISH);
+        String normalizedArgs = args.toLowerCase(java.util.Locale.ENGLISH);
+        boolean isSteamExecutable = FileUtils.getName(normalizedPath).equals("steam.exe");
+        boolean launchesGame = normalizedArgs.contains("-applaunch") ||
+                               normalizedPath.contains("steam://rungameid/") ||
+                               normalizedPath.contains("steam://run/");
+        return !isSteamExecutable || launchesGame;
     }
 
     private void setupUI() {
@@ -739,7 +766,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
                 GeneralComponents.extractFile(GeneralComponents.Type.TURNIP, this, version, DefaultVersion.TURNIP);
             }
         }
-        else if (graphicsDriver[0].equals(GraphicsDrivers.VORTEK) && (changed || MainActivity.DEBUG_MODE)) {
+        else if (GraphicsDrivers.isVortekBased(graphicsDriver[0]) && (changed || MainActivity.DEBUG_MODE)) {
             TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "graphics_driver/vortek-" + DefaultVersion.VORTEK + ".tzst", rootDir);
         }
 
@@ -747,7 +774,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             case GraphicsDrivers.ZINK:
                 envVars.put("GALLIUM_DRIVER", "zink");
                 envVars.put("ZINK_CONTEXT_THREADED", "1");
-                if (graphicsDriver[0].equals(GraphicsDrivers.VORTEK)) envVars.put("MESA_GL_VERSION_OVERRIDE", "3.3");
+                if (GraphicsDrivers.isVortekBased(graphicsDriver[0])) envVars.put("MESA_GL_VERSION_OVERRIDE", "3.3");
 
                 if (changed) TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "graphics_driver/zink-"+DefaultVersion.ZINK+".tzst", rootDir);
                 break;

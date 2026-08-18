@@ -5,6 +5,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <linux/dma-heap.h>
+#include <linux/dma-buf.h>
 #include <errno.h>
 
 #include "ion/ion.h"
@@ -22,10 +23,14 @@ static int safe_ioctl(int fd, uint64_t request, void *arg) {
     return res;
 }
 
-static inline int dmabuf_alloc(uint64_t size) {
+static inline int dmabuf_alloc_with_cache_status(uint64_t size, bool* uncached) {
     int res;
+    if (uncached) *uncached = false;
     int dma_fd = open("/dev/dma_heap/system-uncached", O_RDONLY);
-    if (dma_fd < 0) dma_fd = open("/dev/dma_heap/system", O_RDONLY);
+    if (dma_fd >= 0) {
+        if (uncached) *uncached = true;
+    }
+    else dma_fd = open("/dev/dma_heap/system", O_RDONLY);
 
     if (dma_fd >= 0) {
         struct dma_heap_allocation_data alloc_data = {
@@ -93,6 +98,15 @@ static inline int dmabuf_alloc(uint64_t size) {
             return alloc_data.fd;
         }
     }
+}
+
+static inline int dmabuf_alloc(uint64_t size) {
+    return dmabuf_alloc_with_cache_status(size, NULL);
+}
+
+static inline int dmabuf_sync(int fd, uint64_t flags) {
+    struct dma_buf_sync sync = {.flags = flags};
+    return safe_ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
 }
 
 static inline uint64_t getTotalSystemMemory() {

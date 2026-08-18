@@ -34,6 +34,7 @@ typedef struct VulkanWrapper {
     PFN_vkFreeMemory vkFreeMemory;
     PFN_vkMapMemory vkMapMemory;
     PFN_vkUnmapMemory vkUnmapMemory;
+    PFN_vkGetMemoryHostPointerPropertiesEXT vkGetMemoryHostPointerPropertiesEXT;
     PFN_vkFlushMappedMemoryRanges vkFlushMappedMemoryRanges;
     PFN_vkInvalidateMappedMemoryRanges vkInvalidateMappedMemoryRanges;
     PFN_vkGetDeviceMemoryCommitment vkGetDeviceMemoryCommitment;
@@ -168,6 +169,7 @@ typedef struct VulkanWrapper {
     PFN_vkTrimCommandPoolKHR vkTrimCommandPool;
     PFN_vkGetPhysicalDeviceExternalBufferProperties vkGetPhysicalDeviceExternalBufferProperties;
     PFN_vkGetMemoryFdKHR vkGetMemoryFd;
+    PFN_vkGetMemoryFdPropertiesKHR vkGetMemoryFdProperties;
     PFN_vkGetPhysicalDeviceExternalSemaphoreProperties vkGetPhysicalDeviceExternalSemaphoreProperties;
     PFN_vkGetSemaphoreFdKHR vkGetSemaphoreFd;
     PFN_vkGetPhysicalDeviceExternalFenceProperties vkGetPhysicalDeviceExternalFenceProperties;
@@ -348,6 +350,7 @@ static inline void loadVulkanDeviceFuncs(VulkanWrapper* vulkanWrapper, VkDevice 
     vulkanWrapper->vkFreeMemory = findVulkanDeviceFunc(vulkanWrapper, device, "vkFreeMemory");
     vulkanWrapper->vkMapMemory = findVulkanDeviceFunc(vulkanWrapper, device, "vkMapMemory");
     vulkanWrapper->vkUnmapMemory = findVulkanDeviceFunc(vulkanWrapper, device, "vkUnmapMemory");
+    vulkanWrapper->vkGetMemoryHostPointerPropertiesEXT = findVulkanDeviceFunc(vulkanWrapper, device, "vkGetMemoryHostPointerPropertiesEXT");
     vulkanWrapper->vkFlushMappedMemoryRanges = findVulkanDeviceFunc(vulkanWrapper, device, "vkFlushMappedMemoryRanges");
     vulkanWrapper->vkInvalidateMappedMemoryRanges = findVulkanDeviceFunc(vulkanWrapper, device, "vkInvalidateMappedMemoryRanges");
     vulkanWrapper->vkGetDeviceMemoryCommitment = findVulkanDeviceFunc(vulkanWrapper, device, "vkGetDeviceMemoryCommitment");
@@ -470,6 +473,7 @@ static inline void loadVulkanDeviceFuncs(VulkanWrapper* vulkanWrapper, VkDevice 
     vulkanWrapper->vkCmdPushDescriptorSet = findVulkanDeviceFunc(vulkanWrapper, device, "vkCmdPushDescriptorSet");
     vulkanWrapper->vkTrimCommandPool = findVulkanDeviceFunc(vulkanWrapper, device, "vkTrimCommandPool");
     vulkanWrapper->vkGetMemoryFd = findVulkanDeviceFunc(vulkanWrapper, device, "vkGetMemoryFd");
+    vulkanWrapper->vkGetMemoryFdProperties = findVulkanDeviceFunc(vulkanWrapper, device, "vkGetMemoryFdPropertiesKHR");
     vulkanWrapper->vkGetSemaphoreFd = findVulkanDeviceFunc(vulkanWrapper, device, "vkGetSemaphoreFd");
     vulkanWrapper->vkGetFenceFd = findVulkanDeviceFunc(vulkanWrapper, device, "vkGetFenceFd");
     vulkanWrapper->vkGetDeviceGroupPeerMemoryFeatures = findVulkanDeviceFunc(vulkanWrapper, device, "vkGetDeviceGroupPeerMemoryFeatures");

@@ -62,6 +62,7 @@ public class GraphicsDriverPicker {
                 (new TurnipConfigDialog(anchor)).show();
                 break;
             case GraphicsDrivers.VORTEK:
+            case GraphicsDrivers.UDROID_VENDOR:
                 (new VortekConfigDialog(anchor)).show();
                 break;
             case GraphicsDrivers.VIRGL:

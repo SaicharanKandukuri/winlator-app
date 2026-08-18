@@ -14,9 +14,42 @@ static VkBool32 debugReportCallback(VkDebugReportFlagsEXT flags, VkDebugReportOb
 }
 #endif
 
-static bool isExternalMemoryHandleTypeSupported(VkPhysicalDevice physicalDevice, VkExternalMemoryHandleTypeFlagBits handleType) {
+static bool isDeviceExtensionSupported(VkPhysicalDevice physicalDevice,
+                                       const char* extensionName) {
+    uint32_t propertyCount = 0;
+    if (vulkanWrapper.vkEnumerateDeviceExtensionProperties(
+            physicalDevice, NULL, &propertyCount, NULL) != VK_SUCCESS)
+        return false;
+
+    VkExtensionProperties* properties =
+        calloc(propertyCount, sizeof(VkExtensionProperties));
+    if (!properties) return false;
+
+    bool supported = false;
+    if (vulkanWrapper.vkEnumerateDeviceExtensionProperties(
+            physicalDevice, NULL, &propertyCount, properties) == VK_SUCCESS) {
+        for (uint32_t i = 0; i < propertyCount; i++) {
+            if (strcmp(properties[i].extensionName, extensionName) == 0) {
+                supported = true;
+                break;
+            }
+        }
+    }
+    free(properties);
+    return supported;
+}
+
+static VkExternalMemoryFeatureFlags getExternalMemoryHandleFeatures(
+        VkPhysicalDevice physicalDevice,
+        VkExternalMemoryHandleTypeFlagBits handleType) {
     VkPhysicalDeviceExternalBufferInfo bufferInfo = {0};
     bufferInfo.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO;
+    bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                       VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                       VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
+                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                       VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                       VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
     bufferInfo.handleType = handleType;
 
     VkExternalBufferProperties bufferProperties = {0};
@@ -24,8 +57,16 @@ static bool isExternalMemoryHandleTypeSupported(VkPhysicalDevice physicalDevice,
     vulkanWrapper.vkGetPhysicalDeviceExternalBufferProperties(physicalDevice, &bufferInfo, &bufferProperties);
     VkExternalMemoryProperties* memoryProperties = &bufferProperties.externalMemoryProperties;
 
-    return (memoryProperties->externalMemoryFeatures & (VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT | VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)) != 0 &&
-           (memoryProperties->compatibleHandleTypes & handleType) != 0;
+    return (memoryProperties->compatibleHandleTypes & handleType) != 0
+        ? memoryProperties->externalMemoryFeatures : 0;
+}
+
+static bool isExternalMemoryHandleTypeSupported(
+        VkPhysicalDevice physicalDevice,
+        VkExternalMemoryHandleTypeFlagBits handleType) {
+    return (getExternalMemoryHandleFeatures(physicalDevice, handleType) &
+            (VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT |
+             VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)) != 0;
 }
 
 static void setupExposedDeviceExtensions(VkContext* context) {
@@ -78,16 +119,48 @@ void initVulkanInstance(VkContext* context, VkInstance instance, const VkApplica
         deviceMemoryInfo.maxAllocationSize = maxHeapSize * 2 / 3;
     }
 
-    VkPhysicalDeviceDriverProperties driverProperties = {0};
-    driverProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
-    VkPhysicalDeviceProperties2 properties2 = {0};
-    properties2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-    properties2.pNext = &driverProperties;
-    vulkanWrapper.vkGetPhysicalDeviceProperties2(physicalDevices[0], &properties2);
-    context->driverID = driverProperties.driverID;
-
     context->hasExternalMemoryFd = isExternalMemoryHandleTypeSupported(physicalDevices[0], VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT);
     context->hasExternalMemoryDMABuf = isExternalMemoryHandleTypeSupported(physicalDevices[0], VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
+    context->hasExternalMemoryHost =
+        isDeviceExtensionSupported(physicalDevices[0],
+                                   VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) &&
+        (getExternalMemoryHandleFeatures(
+             physicalDevices[0],
+             VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT) &
+         VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0;
+
+    VkPhysicalDeviceExternalMemoryHostPropertiesEXT hostProperties = {0};
+    hostProperties.sType =
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT;
+    VkPhysicalDeviceDriverProperties driverProperties = {0};
+    driverProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+    if (context->hasExternalMemoryHost) hostProperties.pNext = &driverProperties;
+
+    VkPhysicalDeviceProperties2 properties2 = {0};
+    properties2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    properties2.pNext = context->hasExternalMemoryHost
+        ? (void*)&hostProperties : (void*)&driverProperties;
+    vulkanWrapper.vkGetPhysicalDeviceProperties2(physicalDevices[0], &properties2);
+    context->externalMemoryHostAlignment = context->hasExternalMemoryHost
+        ? hostProperties.minImportedHostPointerAlignment : 0;
+    context->driverID = driverProperties.driverID;
+
+    VkPhysicalDeviceFeatures supportedFeatures = {0};
+    vulkanWrapper.vkGetPhysicalDeviceFeatures(physicalDevices[0],
+                                               &supportedFeatures);
+    context->emulateTextureCompressionBC =
+        supportedFeatures.textureCompressionBC == VK_FALSE;
+    context->emulateShaderClipDistance =
+        supportedFeatures.shaderClipDistance == VK_FALSE;
+    context->emulateShaderCullDistance =
+        supportedFeatures.shaderCullDistance == VK_FALSE;
+    context->emulateVertexPipelineStoresAndAtomics =
+        supportedFeatures.vertexPipelineStoresAndAtomics == VK_FALSE;
+
+    __android_log_print(ANDROID_LOG_INFO, "uDroidVortekMemory",
+                        "externalHost=%u alignment=%llu",
+                        context->hasExternalMemoryHost,
+                        (unsigned long long)context->externalMemoryHostAlignment);
 
     MEMFREE(context->engineName);
     context->engineVersion = 0;
@@ -111,6 +184,49 @@ void initVulkanInstance(VkContext* context, VkInstance instance, const VkApplica
 
 void initVulkanDevice(VkContext* context, VkPhysicalDevice physicalDevice, VkDevice device) {
     loadVulkanDeviceFuncs(&vulkanWrapper, device);
+
+    if (context->resourceMemoryType == RESOURCE_MEMORY_TYPE_AUTO) {
+        ResourceMemoryType selectedType = RESOURCE_MEMORY_TYPE_STAGING;
+        uint32_t dmaBufMemoryTypeBits = 0;
+        bool uncached = false;
+        int probeFd = -1;
+
+        if (context->hasExternalMemoryDMABuf &&
+            vulkanWrapper.vkGetMemoryFdProperties) {
+            probeFd = dmabuf_alloc_with_cache_status(4096, &uncached);
+            if (probeFd >= 0 && uncached) {
+                VkMemoryFdPropertiesKHR fdProperties = {
+                    .sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR
+                };
+                if (vulkanWrapper.vkGetMemoryFdProperties(
+                        device,
+                        VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+                        probeFd, &fdProperties) == VK_SUCCESS) {
+                    dmaBufMemoryTypeBits = fdProperties.memoryTypeBits;
+                    for (uint32_t i = 0; i < deviceMemoryInfo.memoryTypeCount; i++) {
+                        if ((dmaBufMemoryTypeBits & (1u << i)) &&
+                            (deviceMemoryInfo.memoryTypes[i].propertyFlags &
+                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
+                            selectedType = RESOURCE_MEMORY_TYPE_DMA_BUF;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        CLOSEFD(probeFd);
+
+        if (selectedType != RESOURCE_MEMORY_TYPE_DMA_BUF &&
+            context->hasExternalMemoryHost)
+            selectedType = RESOURCE_MEMORY_TYPE_HOST_POINTER;
+
+        context->resourceMemoryType = selectedType;
+        __android_log_print(
+            ANDROID_LOG_INFO, "uDroidVortekMemory",
+            "auto backend=%u uncachedDmaBuf=%u dmaBufTypeBits=0x%x externalHost=%u",
+            selectedType, uncached, dmaBufMemoryTypeBits,
+            context->hasExternalMemoryHost);
+    }
 
     uint32_t queueFamilyCount = 0;
     vulkanWrapper.vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &queueFamilyCount, NULL);
@@ -343,6 +459,13 @@ VkExtensionProperties* getExposedDeviceExtensionProperties(VkContext* context, V
         else srcProperty = &srcProperties[i];
         if (!expose) continue;
 
+        // This extension is consumed by the Android-side memory transport.
+        // The guest Vortek library does not forward its command, so exposing it
+        // would let DXVK select an API surface the bridge cannot provide.
+        if (strcmp(srcProperty->extensionName,
+                   VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) == 0)
+            expose = false;
+
         if (context->disabledDeviceExtensions) {
             for (j = 0; j < context->disabledDeviceExtensions->size; j++) {
                 char* extensionName = context->disabledDeviceExtensions->elements[j];
@@ -420,15 +543,13 @@ void checkDeviceProperties(VkContext* context, VkPhysicalDeviceProperties* prope
     if (mapPlacedProperties) mapPlacedProperties->minPlacedMemoryMapAlignment = getpagesize();
 }
 
-void checkDeviceFeatures(VkPhysicalDeviceFeatures* features, void* pNext) {
-    features->textureCompressionBC = VK_TRUE;
+void checkDeviceFeatures(VkContext* context, VkPhysicalDeviceFeatures* features,
+                         void* pNext) {
     features->depthClamp = VK_TRUE;
     features->depthBiasClamp = VK_TRUE;
     features->fillModeNonSolid = VK_TRUE;
     features->sampleRateShading = VK_TRUE;
     features->samplerAnisotropy = VK_TRUE;
-    features->shaderClipDistance = VK_TRUE;
-    features->shaderCullDistance = VK_TRUE;
     features->occlusionQueryPrecise = VK_TRUE;
     features->independentBlend = VK_TRUE;
     features->multiViewport = VK_TRUE;
@@ -442,6 +563,38 @@ void checkDeviceFeatures(VkPhysicalDeviceFeatures* features, void* pNext) {
     features->fragmentStoresAndAtomics = VK_TRUE;
     features->multiDrawIndirect = VK_TRUE;
     features->tessellationShader = VK_TRUE;
+
+    /*
+     * DXVK performs feature-level negotiation before vkCreateDevice. Vortek
+     * implements these missing Mali capabilities in its BC decoder and SPIR-V
+     * compatibility pass, while disableUnsupportedDeviceFeatures() keeps the
+     * real vendor VkDeviceCreateInfo honest. Advertise the virtualized contract
+     * only to DXVK; ordinary Vulkan applications continue to see the physical
+     * device's native feature set.
+     */
+    bool isDxvk = context && context->engineName &&
+                  strcmp(context->engineName, "DXVK") == 0;
+    if (isDxvk) {
+        if (context->emulateTextureCompressionBC)
+            features->textureCompressionBC = VK_TRUE;
+        if (context->emulateShaderClipDistance)
+            features->shaderClipDistance = VK_TRUE;
+        if (context->emulateShaderCullDistance)
+            features->shaderCullDistance = VK_TRUE;
+        if (context->emulateVertexPipelineStoresAndAtomics)
+            features->vertexPipelineStoresAndAtomics = VK_TRUE;
+
+        if (!context->loggedDxvkFeatureEmulation) {
+            __android_log_print(
+                ANDROID_LOG_INFO, "uDroidVortekFeatures",
+                "dxvk emulation bc=%u clip=%u cull=%u vertexStores=%u",
+                context->emulateTextureCompressionBC,
+                context->emulateShaderClipDistance,
+                context->emulateShaderCullDistance,
+                context->emulateVertexPipelineStoresAndAtomics);
+            context->loggedDxvkFeatureEmulation = true;
+        }
+    }
 
     VkPhysicalDeviceMapMemoryPlacedFeaturesEXT* mapMemoryPlacedFeatures = findNextVkStructure(pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT);
     if (mapMemoryPlacedFeatures) {

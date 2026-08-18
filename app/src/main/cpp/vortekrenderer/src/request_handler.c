@@ -3,7 +3,33 @@
 #include "vulkan_helper.h"
 #include "sysvshared_memory.h"
 
+#include <sys/eventfd.h>
+
 #define MSG_DEBUG_UNIMPLEMENTED_FUNC "%s not implemented yet\n"
+
+static VkExternalMemoryHandleTypeFlags getResourceMemoryHandleTypes(
+        VkContext* context, bool forImage) {
+    switch (context->resourceMemoryType) {
+        case RESOURCE_MEMORY_TYPE_OPAQUE_FD:
+            return VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+        case RESOURCE_MEMORY_TYPE_DMA_BUF:
+            return !forImage
+                ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
+                : 0;
+        case RESOURCE_MEMORY_TYPE_AHARDWAREBUFFER:
+            return !forImage
+                ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID
+                : 0;
+        case RESOURCE_MEMORY_TYPE_HOST_POINTER:
+            return context->hasExternalMemoryHost && !forImage
+                ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT : 0;
+        case RESOURCE_MEMORY_TYPE_STAGING:
+            return 0;
+        case RESOURCE_MEMORY_TYPE_AUTO:
+        default:
+            return 0;
+    }
+}
 
 void vt_handle_vkCreateInstance(VkContext* context) {
     VkInstanceCreateInfo createInfo = {0};
@@ -111,7 +137,7 @@ void vt_handle_vkGetPhysicalDeviceFeatures(VkContext* context) {
 
     VkPhysicalDeviceFeatures features = {0};
     vulkanWrapper.vkGetPhysicalDeviceFeatures(physicalDevice, &features);
-    checkDeviceFeatures(&features, NULL);
+    checkDeviceFeatures(context, &features, NULL);
 
     VT_SERIALIZE_CMD(VkPhysicalDeviceFeatures, &features);
     vt_send(context->clientRing, VK_SUCCESS, outputBuffer, bufferSize);
@@ -159,10 +185,50 @@ void vt_handle_vkCreateDevice(VkContext* context) {
 
     disableUnsupportedDeviceFeatures(physicalDevice, &createInfo);
 
+    VkPhysicalDeviceFeatures supportedFeatures = {0};
+    vulkanWrapper.vkGetPhysicalDeviceFeatures(physicalDevice, &supportedFeatures);
+    VkPhysicalDeviceFeatures forcedFeatures = {0};
+    VkPhysicalDeviceFeatures* enabledFeatures =
+        (VkPhysicalDeviceFeatures*)createInfo.pEnabledFeatures;
+    if (!enabledFeatures) {
+        VkPhysicalDeviceFeatures2* enabledFeatures2 = findNextVkStructure(
+            (void*)createInfo.pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2);
+        if (enabledFeatures2) enabledFeatures = &enabledFeatures2->features;
+    }
+    VkBool32 requestedRobustBufferAccess = enabledFeatures ? enabledFeatures->robustBufferAccess : VK_FALSE;
+    if (context->forceRobustBufferAccess && supportedFeatures.robustBufferAccess) {
+        if (!enabledFeatures) {
+            enabledFeatures = &forcedFeatures;
+            createInfo.pEnabledFeatures = enabledFeatures;
+        }
+        enabledFeatures->robustBufferAccess = VK_TRUE;
+    }
+    __android_log_print(ANDROID_LOG_INFO, "uDroidVortekFeatures",
+                        "robustBufferAccess requested=%u supported=%u force=%u enabled=%u",
+                        requestedRobustBufferAccess,
+                        supportedFeatures.robustBufferAccess,
+                        context->forceRobustBufferAccess,
+                        enabledFeatures ? enabledFeatures->robustBufferAccess : VK_FALSE);
+
     const char* extraExtensions[] = {"VK_KHR_get_memory_requirements2", "VK_KHR_dedicated_allocation", "VK_KHR_external_memory", "VK_KHR_external_memory_fd", "VK_KHR_external_fence", "VK_KHR_external_fence_fd", "VK_ANDROID_external_memory_android_hardware_buffer", "VK_EXT_queue_family_foreign"};
     injectExtensions(context, (char***)&createInfo.ppEnabledExtensionNames, &createInfo.enabledExtensionCount,
                      extraExtensions, ARRAY_SIZE(extraExtensions),
                      globalImplementedDeviceExtensions, ARRAY_SIZE(globalImplementedDeviceExtensions));
+    if (context->hasExternalMemoryDMABuf) {
+        const char* dmaBufExtension[] = {"VK_EXT_external_memory_dma_buf"};
+        injectExtensions(context, (char***)&createInfo.ppEnabledExtensionNames, &createInfo.enabledExtensionCount,
+                         dmaBufExtension, ARRAY_SIZE(dmaBufExtension), NULL, 0);
+    }
+    if (context->hasExternalMemoryHost) {
+        const char* hostMemoryExtension[] = {
+            VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME
+        };
+        injectExtensions(context,
+                         (char***)&createInfo.ppEnabledExtensionNames,
+                         &createInfo.enabledExtensionCount,
+                         hostMemoryExtension, ARRAY_SIZE(hostMemoryExtension),
+                         NULL, 0);
+    }
 
     VkDevice device;
     VkResult result = vulkanWrapper.vkCreateDevice(physicalDevice, &createInfo, NULL, &device);
@@ -255,6 +321,11 @@ void vt_handle_vkQueueSubmit(VkContext* context) {
     bool clientWaiting = RingBuffer_hasStatus(context->clientRing, RING_STATUS_WAIT);
     if (context->textureDecoder) TextureDecoder_decodeAll(context->textureDecoder);
 
+    VkResult stagingResult = ResourceMemory_syncMappedToDevice(context);
+    if (stagingResult != VK_SUCCESS) {
+        if (clientWaiting) vt_send(context->clientRing, stagingResult, NULL, 0);
+        return;
+    }
     VkResult result = vulkanWrapper.vkQueueSubmit(queue, submitCount, submits, fence);
     if (result == VK_ERROR_DEVICE_LOST) context->status = result;
 
@@ -267,6 +338,7 @@ void vt_handle_vkQueueWaitIdle(VkContext* context) {
     VkQueue queue = VkObject_fromId(queueId);
 
     VkResult result = vulkanWrapper.vkQueueWaitIdle(queue);
+    if (result == VK_SUCCESS) result = ResourceMemory_syncMappedToGuest(context);
     vt_send(context->clientRing, result, NULL, 0);
 }
 
@@ -276,6 +348,7 @@ void vt_handle_vkDeviceWaitIdle(VkContext* context) {
     VkDevice device = VkObject_fromId(deviceId);
 
     VkResult result = vulkanWrapper.vkDeviceWaitIdle(device);
+    if (result == VK_SUCCESS) result = ResourceMemory_syncMappedToGuest(context);
     vt_send(context->clientRing, result, NULL, 0);
 }
 
@@ -311,7 +384,10 @@ void vt_handle_vkMapMemory(VkContext* context) {
     vt_unserialize_VkDeviceMemory((VkDeviceMemory)&memoryId, context->inputBuffer, &context->memoryPool);
     ResourceMemory* resourceMemory = VkObject_fromId(memoryId);
 
-    VkResult result = resourceMemory->fd != -1 ? VK_SUCCESS : VK_ERROR_MEMORY_MAP_FAILED;
+    VkResult result = resourceMemory->staged
+        ? ResourceMemory_enableStaging(resourceMemory)
+        : (resourceMemory->fd != -1 ? VK_SUCCESS : VK_ERROR_MEMORY_MAP_FAILED);
+    if (result == VK_SUCCESS) resourceMemory->guestMapped = true;
     send_fds(context->clientFd, &resourceMemory->fd, 1, &result, sizeof(VkResult));
 }
 
@@ -329,7 +405,9 @@ void vt_handle_vkFlushMappedMemoryRanges(VkContext* context) {
     VkMappedMemoryRange memoryRanges[memoryRangeCount];
     vt_unserialize_vkFlushMappedMemoryRanges(VK_NULL_HANDLE, NULL, memoryRanges, context->inputBuffer, &context->memoryPool);
 
-    VkResult result = vulkanWrapper.vkFlushMappedMemoryRanges(device, memoryRangeCount, memoryRanges);
+    VkResult result = ResourceMemory_syncMappedToDevice(context);
+    if (result == VK_SUCCESS)
+        result = vulkanWrapper.vkFlushMappedMemoryRanges(device, memoryRangeCount, memoryRanges);
     vt_send(context->clientRing, result, NULL, 0);
 }
 
@@ -344,6 +422,7 @@ void vt_handle_vkInvalidateMappedMemoryRanges(VkContext* context) {
     vt_unserialize_vkInvalidateMappedMemoryRanges(VK_NULL_HANDLE, NULL, memoryRanges, context->inputBuffer, &context->memoryPool);
 
     VkResult result = vulkanWrapper.vkInvalidateMappedMemoryRanges(device, memoryRangeCount, memoryRanges);
+    if (result == VK_SUCCESS) result = ResourceMemory_syncMappedToGuest(context);
     vt_send(context->clientRing, result, NULL, 0);
 }
 
@@ -552,14 +631,32 @@ void vt_handle_vkWaitForFences(VkContext* context) {
     if (timeout != 0) {
         VkResult result = VK_SUCCESS;
         int fds[fenceCount];
-        for (int i = 0; i < fenceCount; i++) {
-            VkFenceGetFdInfoKHR getFdInfo = {0};
-            getFdInfo.sType = VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR;
-            getFdInfo.fence = fences[i];
-            getFdInfo.handleType = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT;
+        for (uint32_t i = 0; i < fenceCount; i++) fds[i] = -1;
 
-            result = vulkanWrapper.vkGetFenceFd(device, &getFdInfo, &fds[i]);
-            if (result != VK_SUCCESS) break;
+        for (int i = 0; i < fenceCount; i++) {
+            VkResult status = vulkanWrapper.vkGetFenceStatus(device, fences[i]);
+            if (status == VK_SUCCESS) {
+                fds[i] = eventfd(1, EFD_CLOEXEC | EFD_NONBLOCK);
+            }
+            else if (status == VK_NOT_READY) {
+                VkFenceGetFdInfoKHR getFdInfo = {0};
+                getFdInfo.sType = VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR;
+                getFdInfo.fence = fences[i];
+                getFdInfo.handleType = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT;
+                result = vulkanWrapper.vkGetFenceFd(device, &getFdInfo, &fds[i]);
+
+                // A fence can become signaled between the status query and export.
+                // SYNC_FD represents that state as -1, while SCM_RIGHTS requires a
+                // real descriptor, so send an already-readable eventfd instead.
+                if (result == VK_SUCCESS && fds[i] < 0)
+                    fds[i] = eventfd(1, EFD_CLOEXEC | EFD_NONBLOCK);
+            }
+            else result = status;
+
+            if (fds[i] < 0) {
+                fds[i] = eventfd(1, EFD_CLOEXEC | EFD_NONBLOCK);
+                if (result == VK_SUCCESS) result = VK_ERROR_OUT_OF_HOST_MEMORY;
+            }
         }
 
         send_fds(context->clientFd, fds, fenceCount, &result, sizeof(VkResult));
@@ -580,7 +677,6 @@ void vt_handle_vkCreateSemaphore(VkContext* context) {
 
     VkSemaphore semaphore;
     VkResult result = vulkanWrapper.vkCreateSemaphore(device, &createInfo, NULL, &semaphore);
-
     VT_SERIALIZE_CMD(VkSemaphore, semaphore);
     vt_send(context->clientRing, result, outputBuffer, bufferSize);
 }
@@ -722,6 +818,12 @@ void vt_handle_vkCreateBuffer(VkContext* context) {
     vt_unserialize_vkCreateBuffer((VkDevice)&deviceId, &createInfo, NULL, NULL, context->inputBuffer, &context->memoryPool);
     VkDevice device = VkObject_fromId(deviceId);
 
+    VkExternalMemoryBufferCreateInfo externalMemoryInfo = {0};
+    externalMemoryInfo.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
+    externalMemoryInfo.pNext = createInfo.pNext;
+    externalMemoryInfo.handleTypes = getResourceMemoryHandleTypes(context, false);
+    if (externalMemoryInfo.handleTypes) createInfo.pNext = &externalMemoryInfo;
+
     VkBuffer buffer;
     VkResult result = vulkanWrapper.vkCreateBuffer(device, &createInfo, NULL, &buffer);
 
@@ -773,9 +875,16 @@ void vt_handle_vkCreateImage(VkContext* context) {
     vt_unserialize_vkCreateImage((VkDevice)&deviceId, &createInfo, NULL, NULL, context->inputBuffer, &context->memoryPool);
     VkDevice device = VkObject_fromId(deviceId);
 
+    VkExternalMemoryImageCreateInfo externalMemoryInfo = {0};
+    externalMemoryInfo.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
+    externalMemoryInfo.pNext = createInfo.pNext;
+    externalMemoryInfo.handleTypes = getResourceMemoryHandleTypes(context, true);
+    if (externalMemoryInfo.handleTypes) createInfo.pNext = &externalMemoryInfo;
+    bool emulatedCompressed = context->textureDecoder && isCompressedFormat(createInfo.format);
+
     VkImage image;
     VkResult result;
-    if (context->textureDecoder && isCompressedFormat(createInfo.format)) {
+    if (emulatedCompressed) {
         result = TextureDecoder_createImage(context->textureDecoder, device, &createInfo, &image);
         if (result == VK_SUCCESS) RingBuffer_setStatus(context->clientRing, RING_STATUS_WAIT);
     }
@@ -1119,7 +1228,6 @@ void vt_handle_vkCreateFramebuffer(VkContext* context) {
 
     vt_unserialize_vkCreateFramebuffer((VkDevice)&deviceId, &createInfo, NULL, NULL, context->inputBuffer, &context->memoryPool);
     VkDevice device = VkObject_fromId(deviceId);
-
     VkFramebuffer framebuffer;
     VkResult result = vulkanWrapper.vkCreateFramebuffer(device, &createInfo, NULL, &framebuffer);
 
@@ -1144,7 +1252,6 @@ void vt_handle_vkCreateRenderPass(VkContext* context) {
 
     vt_unserialize_vkCreateRenderPass((VkDevice)&deviceId, &createInfo, NULL, NULL, context->inputBuffer, &context->memoryPool);
     VkDevice device = VkObject_fromId(deviceId);
-
     VkRenderPass renderPass;
     VkResult result = vulkanWrapper.vkCreateRenderPass(device, &createInfo, NULL, &renderPass);
 
@@ -1478,7 +1585,6 @@ void vt_handle_vkCmdDrawIndexed(VkContext* context) {
 
     vt_unserialize_vkCmdDrawIndexed((VkCommandBuffer)&commandBufferId, &indexCount, &instanceCount, &firstIndex, &vertexOffset, &firstInstance, context->inputBuffer, &context->memoryPool);
     VkCommandBuffer commandBuffer = VkObject_fromId(commandBufferId);
-
     vulkanWrapper.vkCmdDrawIndexed(commandBuffer, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
 }
 
@@ -1906,7 +2012,6 @@ void vt_handle_vkCmdBeginRenderPass(VkContext* context) {
 
     vt_unserialize_vkCmdBeginRenderPass((VkCommandBuffer)&commandBufferId, &renderPassBegin, &contents, context->inputBuffer, &context->memoryPool);
     VkCommandBuffer commandBuffer = VkObject_fromId(commandBufferId);
-
     vulkanWrapper.vkCmdBeginRenderPass(commandBuffer, &renderPassBegin, contents);
 }
 
@@ -1979,8 +2084,8 @@ void vt_handle_vkGetPhysicalDeviceSurfaceFormatsKHR(VkContext* context) {
 
     vt_unserialize_vkGetPhysicalDeviceSurfaceFormatsKHR((VkPhysicalDevice)&physicalDeviceId, NULL, &surfaceFormatCount, NULL, context->inputBuffer, &context->memoryPool);
 
-    VkSurfaceFormatKHR* surfaceFormats = surfaceFormatCount > 0 ? getSurfaceFormats(&surfaceFormatCount) : NULL;
-    if (surfaceFormatCount == 0) getSurfaceFormats(&surfaceFormatCount);
+    VkSurfaceFormatKHR* surfaceFormats = surfaceFormatCount > 0 ? getSurfaceFormats(&surfaceFormatCount, context->managedSwapchain) : NULL;
+    if (surfaceFormatCount == 0) getSurfaceFormats(&surfaceFormatCount, context->managedSwapchain);
 
     VT_SERIALIZE_CMD(vkGetPhysicalDeviceSurfaceFormatsKHR, VK_NULL_HANDLE, NULL, &surfaceFormatCount, surfaceFormats);
     vt_send(context->clientRing, VK_SUCCESS, outputBuffer, bufferSize);
@@ -2017,10 +2122,9 @@ void vt_handle_vkCreateSwapchainKHR(VkContext* context) {
     VkResult result = VK_SUCCESS;
     VkExtent2D windowSize;
     getWindowExtent(&context->jmethods, windowId, &windowSize);
-
     XWindowSwapchain* swapchain = NULL;
     if (createInfo.imageExtent.width == windowSize.width && createInfo.imageExtent.height == windowSize.height) {
-        swapchain = XWindowSwapchain_create(device, context->graphicsQueueIndex, &createInfo, &context->jmethods, windowId);
+        swapchain = XWindowSwapchain_create(device, context->graphicsQueueIndex, &createInfo, &context->jmethods, windowId, context->managedSwapchain);
         if (!swapchain) result = VK_ERROR_INITIALIZATION_FAILED;
     }
     else result = VK_ERROR_SURFACE_LOST_KHR;
@@ -2048,7 +2152,6 @@ void vt_handle_vkGetSwapchainImagesKHR(VkContext* context) {
     vt_unserialize_vkGetSwapchainImagesKHR((VkDevice)&deviceId, (VkSwapchainKHR)&swapchainId, &swapchainImageCount, NULL, context->inputBuffer, &context->memoryPool);
     VkDevice device = VkObject_fromId(deviceId);
     XWindowSwapchain* swapchain = VkObject_fromId(swapchainId);
-
     VkImage* swapchainImages = swapchainImageCount > 0 ? calloc(swapchain->imageCount, sizeof(XWindowSwapchain)) : NULL;
     if (swapchainImages) {
         for (int i = 0; i < swapchain->imageCount; i++) {
@@ -2086,10 +2189,26 @@ void vt_handle_vkAcquireNextImageKHR(VkContext* context) {
 void vt_handle_vkQueuePresentKHR(VkContext* context) {
     VkPresentInfoKHR presentInfo = {0};
     vt_unserialize_VkPresentInfoKHR(&presentInfo, context->inputBuffer, &context->memoryPool);
+    int acquireFenceFd = -1;
+    if (presentInfo.swapchainCount > 0) {
+        acquireFenceFd = XWindowSwapchain_preparePresent((XWindowSwapchain*)presentInfo.pSwapchains[0],
+                                                         presentInfo.waitSemaphoreCount,
+                                                         presentInfo.pWaitSemaphores);
+    }
 
     for (int i = 0; i < presentInfo.swapchainCount; i++) {
-        XWindowSwapchain_presentImage((XWindowSwapchain*)presentInfo.pSwapchains[i]);
+        VkResult result = VK_SUCCESS;
+        if (acquireFenceFd < -1) result = VK_ERROR_DEVICE_LOST;
+        else {
+            int imageFenceFd = acquireFenceFd;
+            if (acquireFenceFd >= 0 && i + 1 < presentInfo.swapchainCount) imageFenceFd = dup(acquireFenceFd);
+            result = XWindowSwapchain_presentImage((XWindowSwapchain*)presentInfo.pSwapchains[i],
+                                                   presentInfo.pImageIndices[i], imageFenceFd);
+        }
+        if (presentInfo.pResults) presentInfo.pResults[i] = result;
     }
+
+    if (acquireFenceFd >= 0 && presentInfo.swapchainCount == 0) close(acquireFenceFd);
 }
 
 void vt_handle_vkGetPhysicalDeviceFeatures2(VkContext* context) {
@@ -2100,7 +2219,7 @@ void vt_handle_vkGetPhysicalDeviceFeatures2(VkContext* context) {
     VkPhysicalDevice physicalDevice = VkObject_fromId(physicalDeviceId);
 
     vulkanWrapper.vkGetPhysicalDeviceFeatures2(physicalDevice, &features);
-    checkDeviceFeatures(&features.features, features.pNext);
+    checkDeviceFeatures(context, &features.features, features.pNext);
 
     VT_SERIALIZE_CMD(VkPhysicalDeviceFeatures2, &features);
     vt_send(context->clientRing, 0, outputBuffer, bufferSize);
@@ -3418,6 +3537,12 @@ void vt_handle_vkQueueSubmit2(VkContext* context) {
 
     bool clientWaiting = RingBuffer_hasStatus(context->clientRing, RING_STATUS_WAIT);
     if (context->textureDecoder) TextureDecoder_decodeAll(context->textureDecoder);
+
+    VkResult stagingResult = ResourceMemory_syncMappedToDevice(context);
+    if (stagingResult != VK_SUCCESS) {
+        if (clientWaiting) vt_send(context->clientRing, stagingResult, NULL, 0);
+        return;
+    }
 
     VkSubmitInfo2 submits[submitCount];
     vt_unserialize_vkQueueSubmit2(VK_NULL_HANDLE, NULL, submits, VK_NULL_HANDLE, context->inputBuffer, &context->memoryPool);

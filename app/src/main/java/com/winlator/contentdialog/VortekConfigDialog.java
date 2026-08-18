@@ -2,6 +2,7 @@ package com.winlator.contentdialog;
 
 import android.content.Context;
 import android.view.View;
+import android.widget.CheckBox;
 import android.widget.Spinner;
 
 import com.winlator.R;
@@ -27,6 +28,7 @@ public class VortekConfigDialog extends ContentDialog {
         final Spinner sMaxDeviceMemory = findViewById(R.id.SMaxDeviceMemory);
         final Spinner sImageCacheSize = findViewById(R.id.SImageCacheSize);
         final Spinner sResourceMemoryType = findViewById(R.id.SResourceMemoryType);
+        final CheckBox cbForceRobustBufferAccess = findViewById(R.id.CBForceRobustBufferAccess);
         final MultiSelectionComboBox mscbExposedExtensions = findViewById(R.id.MSCBExposedExtensions);
 
         final String[] deviceExtensions = GPUHelper.vkGetDeviceExtensions();
@@ -54,6 +56,7 @@ public class VortekConfigDialog extends ContentDialog {
         AppUtils.setSpinnerSelectionFromMemorySize(sMaxDeviceMemory, config.get("maxDeviceMemory", "0"));
         AppUtils.setSpinnerSelectionFromNumber(sImageCacheSize, config.get("imageCacheSize", String.valueOf(VortekRendererComponent.IMAGE_CACHE_SIZE)));
         sResourceMemoryType.setSelection(config.getInt("resourceMemoryType"));
+        cbForceRobustBufferAccess.setChecked(config.getBoolean("forceRobustBufferAccess", true));
 
         setOnConfirmCallback(() -> {
             KeyValueSet newConfig = new KeyValueSet();
@@ -62,6 +65,7 @@ public class VortekConfigDialog extends ContentDialog {
             newConfig.put("maxDeviceMemory", StringUtils.parseMemorySize(sMaxDeviceMemory.getSelectedItem()));
             newConfig.put("imageCacheSize", StringUtils.parseNumber(sImageCacheSize.getSelectedItem()));
             newConfig.put("resourceMemoryType", sResourceMemoryType.getSelectedItemPosition());
+            newConfig.put("forceRobustBufferAccess", cbForceRobustBufferAccess.isChecked() ? "1" : "0");
 
             String[] selectedItems = mscbExposedExtensions.getSelectedItems();
             if (selectedItems.length > 0) {

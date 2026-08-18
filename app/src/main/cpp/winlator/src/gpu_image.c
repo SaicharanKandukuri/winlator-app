@@ -12,7 +12,10 @@
 #include <jni.h>
 #include <string.h>
 #include <stdbool.h>
+#include <errno.h>
+#include <poll.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 #include "native_handle.h"
 #include "winlator.h"
@@ -50,7 +53,9 @@ AHardwareBuffer* createHardwareBuffer(int width, int height, bool cpuAccess, boo
     buffDesc.width = width;
     buffDesc.height = height;
     buffDesc.layers = 1;
-    buffDesc.usage = cpuAccess ? AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN : AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
+    buffDesc.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+                     (cpuAccess ? AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN
+                                : AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT);
     buffDesc.format = useHALPixelFormatBGRA8888 ? HAL_PIXEL_FORMAT_BGRA_8888 : AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
 
     AHardwareBuffer* hardwareBuffer = NULL;
@@ -121,4 +126,35 @@ Java_com_winlator_renderer_GPUImage_destroyImageKHR(JNIEnv *env, jclass obj, jlo
         EGLDisplay eglDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
         eglDestroyImageKHR(eglDisplay, imageKHR);
     }
+}
+
+JNIEXPORT void JNICALL
+Java_com_winlator_renderer_GPUImage_waitAcquireFence(JNIEnv *env, jclass obj, jint fenceFd) {
+    if (fenceFd < 0) return;
+
+    EGLDisplay eglDisplay = eglGetCurrentDisplay();
+    if (eglDisplay != EGL_NO_DISPLAY) {
+        const EGLint attribs[] = {
+            EGL_SYNC_NATIVE_FENCE_FD_ANDROID, fenceFd,
+            EGL_NONE
+        };
+        EGLSyncKHR sync = eglCreateSyncKHR(eglDisplay, EGL_SYNC_NATIVE_FENCE_ANDROID, attribs);
+        if (sync != EGL_NO_SYNC_KHR) {
+            eglWaitSyncKHR(eglDisplay, sync, 0);
+            eglDestroySyncKHR(eglDisplay, sync);
+            return;
+        }
+    }
+
+    struct pollfd pollFd = {
+        .fd = fenceFd,
+        .events = POLLIN
+    };
+    while (poll(&pollFd, 1, -1) < 0 && errno == EINTR) {}
+    close(fenceFd);
+}
+
+JNIEXPORT void JNICALL
+Java_com_winlator_renderer_GPUImage_closeAcquireFence(JNIEnv *env, jclass obj, jint fenceFd) {
+    if (fenceFd >= 0) close(fenceFd);
 }

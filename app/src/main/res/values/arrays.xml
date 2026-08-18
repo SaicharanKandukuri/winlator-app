@@ -151,5 +151,7 @@
         <item>Opaque FD</item>
         <item>DMA Buffer</item>
         <item>Native Hardware Buffer</item>
+        <item>Staged Vulkan Memory</item>
+        <item>Shared Host Memory</item>
     </string-array>
 </resources>

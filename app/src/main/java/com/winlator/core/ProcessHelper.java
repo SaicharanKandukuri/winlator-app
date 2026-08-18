@@ -17,6 +17,7 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Scanner;
 import java.util.concurrent.Executors;
@@ -269,13 +270,30 @@ public abstract class ProcessHelper {
                     }
                 }
 
+                // Wine exposes its host thread name as "MainThrd" in /proc/<pid>/stat.
+                // argv[0] retains the actual Windows executable and is what Android's ps shows.
+                // Prefer it when it identifies a Wine or PE process so lifecycle components can
+                // distinguish Steam, CEF, and the launched game.
+                try (FileInputStream cmdline = new FileInputStream("/proc/"+pid+"/cmdline")) {
+                    StringBuilder argv0 = new StringBuilder();
+                    int value;
+                    while ((value = cmdline.read()) > 0) argv0.append((char)value);
+                    String commandName = FileUtils.getName(argv0.toString());
+                    if (commandName.contains("wine") || commandName.toLowerCase(Locale.ENGLISH).endsWith(".exe")) {
+                        pstat.name = commandName;
+                    }
+                }
+                catch (IOException ignored) {}
+
                 if (pstat.parentPID == parentPID || pstat.pid > parentPID) {
                     pstat.guestProcess = pstat.name.contains("wine") || pstat.name.contains(".exe");
                     result.add(pstat);
                 }
             }
             catch (Exception e) {
-                return Collections.emptyList();
+                // /proc is inherently racy and Android may hide unrelated processes. A single
+                // unreadable or already-exited entry must not discard the usable snapshot.
+                continue;
             }
         }
 

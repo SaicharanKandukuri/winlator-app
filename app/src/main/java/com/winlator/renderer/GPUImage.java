@@ -13,6 +13,7 @@ public class GPUImage extends Texture {
     private short stride;
     private boolean locked = false;
     private int nativeHandle;
+    private int acquireFenceFd = -1;
 
     static {
         System.loadLibrary("winlator");
@@ -45,6 +46,8 @@ public class GPUImage extends Texture {
     @Override
     public void updateFromDrawable() {
         if (!isAllocated() && owner != null) allocateTexture(owner.width, owner.height, null);
+        int fenceFd = takeAcquireFenceFd();
+        if (fenceFd >= 0) waitAcquireFence(fenceFd);
         needsUpdate = false;
     }
 
@@ -72,6 +75,8 @@ public class GPUImage extends Texture {
 
     @Override
     public void destroy() {
+        int fenceFd = takeAcquireFenceFd();
+        if (fenceFd >= 0) closeAcquireFence(fenceFd);
         destroyImageKHR(imageKHRPtr);
         destroyHardwareBuffer(hardwareBufferPtr, locked);
         virtualData = null;
@@ -84,6 +89,19 @@ public class GPUImage extends Texture {
         return hardwareBufferPtr;
     }
 
+    public synchronized void setAcquireFenceFd(int acquireFenceFd) {
+        if (this.acquireFenceFd >= 0) closeAcquireFence(this.acquireFenceFd);
+        this.acquireFenceFd = acquireFenceFd;
+    }
+
+    private synchronized int takeAcquireFenceFd() {
+        int result = acquireFenceFd;
+        acquireFenceFd = -1;
+        return result;
+    }
+
+    public static native void closeAcquireFence(int fenceFd);
+
     private native long createHardwareBuffer(short width, short height, boolean cpuAccess, boolean useHALPixelFormatBGRA8888);
 
     private native void destroyHardwareBuffer(long hardwareBufferPtr, boolean locked);
@@ -93,4 +111,6 @@ public class GPUImage extends Texture {
     private native long createImageKHR(long hardwareBufferPtr, int textureId);
 
     private native void destroyImageKHR(long imageKHRPtr);
+
+    private native void waitAcquireFence(int fenceFd);
 }
